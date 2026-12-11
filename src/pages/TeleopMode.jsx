@@ -21,11 +21,15 @@ export default function TeleopMode() {
 
   const pressedKeys = useRef(new Set());
   const estopped    = useRef(false);
+  const joystick    = useRef(null);   // { lin, ang } while the joystick is held, else null
+  const wasDriving  = useRef(false);  // so a stop is sent once when input ends
 
   // Keep ref in sync with state (avoids stale closure in interval)
   useEffect(() => { estopped.current = isEstopped; }, [isEstopped]);
 
-  // Keyboard control — 10 Hz publish loop
+  // Keyboard + joystick control — one 10 Hz publish loop.
+  // Commands are re-sent every 100 ms while input is held (the robot side stops
+  // after 0.5 s of silence), and a single stop is sent when input ends.
   useEffect(() => {
     const onDown = (e) => {
       if (KEY_MAP[e.key]) { e.preventDefault(); pressedKeys.current.add(e.key); }
@@ -36,25 +40,32 @@ export default function TeleopMode() {
 
     const interval = setInterval(() => {
       if (estopped.current) return;
-      let lin = 0, ang = 0;
-      pressedKeys.current.forEach(k => {
-        const [dl, da] = KEY_MAP[k] ?? [0, 0];
-        lin += dl; ang += da;
-      });
-      lin = Math.max(-1, Math.min(1, lin)) * MAX_LINEAR;
-      ang = Math.max(-1, Math.min(1, ang)) * MAX_ANGULAR;
+      let lin = 0, ang = 0, active = false;
 
       if (pressedKeys.current.size > 0) {
+        pressedKeys.current.forEach(k => {
+          const [dl, da] = KEY_MAP[k] ?? [0, 0];
+          lin += dl; ang += da;
+        });
+        lin = Math.max(-1, Math.min(1, lin)) * MAX_LINEAR;
+        ang = Math.max(-1, Math.min(1, ang)) * MAX_ANGULAR;
+        active = true;
+      } else if (joystick.current) {
+        ({ lin, ang } = joystick.current);
+        active = true;
+      }
+
+      if (active) {
         drive(lin, ang);
         setCurrentLinear(lin);
         setCurrentAngular(ang);
-      } else {
-        // No keys held — ensure robot is stopped (only publish once)
-        if (lin !== 0 || ang !== 0) {
-          stop();
-          setCurrentLinear(0);
-          setCurrentAngular(0);
-        }
+        wasDriving.current = true;
+      } else if (wasDriving.current) {
+        // Input just ended — stop once
+        stop();
+        setCurrentLinear(0);
+        setCurrentAngular(0);
+        wasDriving.current = false;
       }
     }, 100);
 
@@ -62,23 +73,17 @@ export default function TeleopMode() {
       window.removeEventListener('keydown', onDown);
       window.removeEventListener('keyup', onUp);
       clearInterval(interval);
+      stop();
     };
   }, []);
 
   const handleMove = (event) => {
     if (isEstopped) return;
-    const lin =  event.y * MAX_LINEAR;
-    const ang = -event.x * MAX_ANGULAR;
-    drive(lin, ang);
-    setCurrentLinear(lin);
-    setCurrentAngular(ang);
+    joystick.current = { lin: event.y * MAX_LINEAR, ang: -event.x * MAX_ANGULAR };
   };
 
   const handleJoystickStop = () => {
-    if (isEstopped) return;
-    stop();
-    setCurrentLinear(0);
-    setCurrentAngular(0);
+    joystick.current = null;  // the loop sends the stop
   };
 
   const handleEstop = () => {
@@ -87,6 +92,8 @@ export default function TeleopMode() {
     setCurrentLinear(0);
     setCurrentAngular(0);
     pressedKeys.current.clear();
+    joystick.current = null;
+    wasDriving.current = false;
   };
 
   const handleResume = () => setIsEstopped(false);
